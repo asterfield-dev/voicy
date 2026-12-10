@@ -13,6 +13,27 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
 
 Use this section for changes that are merged but not released yet.
 
+## v0.2.2 - 2026-12-10
+
+Fixes the image so the denoising retry can actually load its model.
+
+### Fixed
+
+- **The bot can read the DPDFNet model again.** v0.2.0 and v0.2.1 fetched
+  it with `ADD --chmod=0644`, which BuildKit applies to the directory it
+  creates as well: `/app/models` came out without the execute bit, and the
+  bot, running as uid 101, got "permission denied". With
+  `DENOISE_FILTER=dpdfnet` it refused to start, which is what the startup
+  check is for; production rolled itself back to v0.1.3. The model is now
+  fetched in a separate build stage with ordinary permissions, and CI checks
+  that a non-root user can read it.
+
+### Known Limitations
+
+- v0.2.1 was published and deployed for one failed start, then rolled back
+  automatically. Like it, this version goes to production without a
+  pre-release, at the owner's request.
+
 ## v0.2.1 - 2026-12-10
 
 The denoising retry from v0.2.0 now runs in constant memory, which is what

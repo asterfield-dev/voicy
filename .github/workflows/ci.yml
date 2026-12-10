@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -38,6 +38,14 @@ jobs:
         run: go build ./...
       - name: Vet
         run: go vet ./...
+      - name: Fetch the DPDFNet model
+        # The same pinned file the image ships, so the Go port is checked
+        # against onnxruntime's output on every push.
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/dpdfnet-baseline.onnx" \
+            https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/baseline.onnx
+          echo "371d26182aff0e1e0d31354e24c81f79cd57458f5a7dd003fc10a7ebf64255e0  $RUNNER_TEMP/dpdfnet-baseline.onnx" | sha256sum -c -
+          echo "VOICY_DPDFNET_MODEL=$RUNNER_TEMP/dpdfnet-baseline.onnx" >> "$GITHUB_ENV"
       - name: Test
         run: go test -race ./...
 
@@ -59,7 +67,7 @@ jobs:
           --health-retries 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -73,7 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true

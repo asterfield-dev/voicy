@@ -173,3 +173,40 @@ func TestLoadRequiresBotAPIFilesDirForASelfHostedServer(t *testing.T) {
 		t.Fatalf("the cloud endpoint must not require a files directory: %v", err)
 	}
 }
+
+func TestDenoiseFilterDefaultsOffAndValidates(t *testing.T) {
+	t.Setenv("TELEGRAM_BOT_TOKEN", "t")
+	t.Setenv("DEEPGRAM_API_KEY", "k")
+	t.Setenv("DATABASE_URL", "postgres://localhost/voicy")
+
+	for _, tc := range []struct {
+		env, want string
+	}{
+		{"", ""},
+		{"off", ""},
+		{"afftdn", "afftdn"},
+		{" DPDFNet ", "dpdfnet"},
+	} {
+		t.Setenv("DENOISE_FILTER", tc.env)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("DENOISE_FILTER=%q: %v", tc.env, err)
+		}
+		if cfg.DenoiseFilter != tc.want {
+			t.Fatalf("DENOISE_FILTER=%q: got %q, want %q", tc.env, cfg.DenoiseFilter, tc.want)
+		}
+		if cfg.DenoiseModel != DefaultDenoiseModel {
+			t.Fatalf("DenoiseModel = %q, want the image's default", cfg.DenoiseModel)
+		}
+	}
+
+	// An unknown name is a typo until proven otherwise; anlmdn was dropped
+	// because it cut speech. Each must fail at startup, not silently disable
+	// the retry.
+	for _, env := range []string{"arnndn", "anlmdn", "rnnoise", "afftdn=nr=20"} {
+		t.Setenv("DENOISE_FILTER", env)
+		if _, err := Load(); err == nil {
+			t.Fatalf("DENOISE_FILTER=%q must be rejected", env)
+		}
+	}
+}

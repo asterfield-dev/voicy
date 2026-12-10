@@ -13,6 +13,61 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
 
 Use this section for changes that are merged but not released yet.
 
+## v0.2.0 - 2026-12-10
+
+A voice message Deepgram could not make out through background noise gets a
+second chance: Voicy cleans it with a speech-enhancement network and
+transcribes it again. Recordings Deepgram is sure about are untouched.
+
+### Added
+
+- **Denoising retry (`DENOISE_FILTER=dpdfnet`).** When a transcription comes
+  back empty or below 0.85 confidence (the bar Voicy already distrusts
+  named-language runs at), the recording is cleaned and transcribed again,
+  and the better transcript is delivered. `dpdfnet` is Ceva's DPDFNet
+  network, run by Voicy itself in pure Go (no CGO, no ONNX runtime) from a
+  model the image ships; on a street-noise sample it recovered 11 words of a
+  sentence where the untouched recording gave one. It costs about 0.3x real
+  time on one core, only on distrusted recordings. `afftdn`, an ffmpeg
+  filter, is the cheap alternative for steady hiss. Contributed by
+  megatocha in #9.
+- The retry is skipped past ten minutes of audio and when what is left of
+  the person's daily allowance cannot cover a second Deepgram run; both runs
+  count toward the allowance.
+- Speech recovered from an empty or fragmentary first run is delivered only
+  at 0.4 confidence, three words and half a word per second or more, so a
+  recording with nothing to recover still answers "nothing recognised"
+  rather than a few words of noise. `docs/denoising.md` has the
+  measurements behind each rule.
+- New metrics `voicy_denoise_retries_total` and `voicy_denoise_wins_total`.
+
+### Changed
+
+- **Operators: the retry is off unless `DENOISE_FILTER` is set** (`dpdfnet`,
+  `afftdn` or `off`). `DENOISE_MODEL` overrides where the model is read from;
+  the image has it at `/app/models/dpdfnet-baseline.onnx`. A selected model
+  that does not load stops startup. Turning a denoiser on adds a suffix to
+  every cache variant, so the existing `file_id` cache misses once.
+- The image is about 9 MB larger: it carries the DPDFNet model (Apache-2.0,
+  credited in `NOTICE`), fetched from one pinned Hugging Face revision and
+  checked by sha256 at build time.
+- Built with Go 1.27.4.
+- tg moves from `v0.4.0-alpha.2` to `v0.4.0-alpha.4` (Bot API 10.5, and a
+  Stop pressed on a draft no longer fails a whole batch of updates on a
+  10.4 server). pgx moves from 5.9.2 to 5.13.0.
+
+### Known Limitations
+
+- Released as stable without a pre-release first, at the owner's request.
+  The retry runs only on recordings Deepgram distrusts and falls back to the
+  first transcript on any failure. The network is checked against
+  onnxruntime's output in CI and was measured on two noise samples, a
+  synthetic corpus and the contributor's own voice messages, not on
+  production traffic.
+- With competing voices in the background, the cleaned run can hear more
+  words at lower confidence; Voicy then keeps the original, because length
+  alone is not evidence.
+
 ## v0.1.3 - 2026-11-17
 
 The GitHub organization FreshLabDev is now asterfield-dev, and the bot moves

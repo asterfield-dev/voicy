@@ -335,10 +335,78 @@ func (c *Client) Transcribe(ctx context.Context, path string, contentType string
 	return out, nil
 }
 
-// distrusted reports whether a transcript made with a named language should be
-// checked against automatic detection.
-func distrusted(r Result) bool {
+// Distrusted reports whether a transcript should not be trusted on its own:
+// it heard nothing, or Deepgram was unsure of what it heard. The same test
+// that sends a named-language run back with automatic detection also gates
+// the denoising retry, so both fallbacks share one calibrated threshold
+// instead of growing a second opinion about what "unsure" means.
+func Distrusted(r Result) bool {
 	return strings.TrimSpace(r.Text) == "" || r.Confidence < MinHintConfidence
+}
+
+func distrusted(r Result) bool { return Distrusted(r) }
+
+// PickBetter chooses between a transcription and its denoised retry. The
+// retry exists because the first run was empty or unsure, so the bar for it
+// is not symmetric with pickTranscript: it wins when it is more confident
+// without losing the recording — a denoised run that scores a hair higher
+// but dropped the last minute must not replace a long original, so the
+// confidence branch requires at least ~80% of the original's word count —
+// and it also wins when the original caught only a fragment of a sentence
+// or two: one confident word must not beat recovered speech, which is what
+// a very noisy recording looks like after cleaning (measured: 1 word at
+// 0.74 before, 12 words at 0.58 after). A denoised run that is merely longer
+// but less confident than a substantial original loses: artifacts can make
+// Deepgram invent words, and length alone is not evidence.
+func PickBetter(original, denoised Result) (Result, bool) {
+	if strings.TrimSpace(denoised.Text) == "" {
+		return original, false
+	}
+	if denoised.Confidence > original.Confidence &&
+		wordCount(denoised)*5 >= wordCount(original)*4 &&
+		strings.TrimSpace(original.Text) != "" {
+		return denoised, true
+	}
+	// Recovered speech, from nothing or from a fragment, has to clear a floor
+	// of its own: a cleaned recording Deepgram still cannot hear turns into a
+	// word or two of noise, often in another language, and that is worse
+	// than an honest "nothing recognised".
+	if denoised.Confidence < MinRecoveredConfidence {
+		return original, false
+	}
+	// Speech runs at two to three words a second. A handful of words over a
+	// long recording means Deepgram heard noise as a word here and there.
+	if denoised.Duration > 0 && float64(wordCount(denoised))/denoised.Duration < MinRecoveredWordsPerSecond {
+		return original, false
+	}
+	// An empty original counts as zero words: recovering it takes three
+	// words, the same bar a one-word fragment has to clear.
+	orig := 0
+	if strings.TrimSpace(original.Text) != "" {
+		orig = wordCount(original)
+	}
+	if orig <= 2 && wordCount(denoised) >= max(3, 3*orig) {
+		return denoised, true
+	}
+	return original, false
+}
+
+// MinRecoveredConfidence is how sure Deepgram has to be of speech recovered
+// by denoising from an empty or fragmentary first run. DPDFNet's measured
+// recoveries came back at 0.45–0.61; what denoising made of recordings with
+// no recoverable speech came back at 0.14–0.18 (docs/denoising.md).
+const MinRecoveredConfidence = 0.4
+
+// MinRecoveredWordsPerSecond is the speech density recovered text must have.
+// DPDFNet's real recoveries ran at 1.1–1.5 words a second; noise it turned
+// into words ran at 0.05–0.3 (docs/denoising.md).
+const MinRecoveredWordsPerSecond = 0.5
+
+func wordCount(r Result) int {
+	if r.WordCount > 0 {
+		return r.WordCount
+	}
+	return len(strings.Fields(r.Text))
 }
 
 // pickTranscript chooses between the run that named the language and the run

@@ -124,55 +124,88 @@ func floatList(s string) ([]float32, error) {
 	return out, nil
 }
 
+// HopSamples is how many samples Stream.Process takes and returns per call:
+// one 10 ms frame.
+const HopSamples = hop
+
 // Enhance returns the cleaned version of pcm, 16 kHz mono samples in
 // [-1, 1]. The output has len(pcm) rounded down to whole 10 ms frames and is
 // delayed by one hop, exactly like the reference runner the model was
-// measured with; neither matters for transcription. It runs at roughly 0.3x
-// real time on one core and checks ctx once a second of audio.
+// measured with; neither matters for transcription.
 func (m *Model) Enhance(ctx context.Context, pcm []float32) ([]float32, error) {
+	st := m.NewStream()
 	frames := len(pcm) / hop
-	padded := make([]float32, hop+frames*hop)
-	copy(padded[hop:], pcm[:frames*hop])
-	ola := make([]float32, (frames+1)*hop)
-
-	state := &tensor{shape: []int{m.stateSize}, f: append([]float32(nil), m.initState...)}
-	vals := make([]*tensor, m.g.slots)
-	specIn := make([]float32, nBins*2)
-	var frame [nFFT]float64
-	var out [nFFT]float32
-	specSlot, stateSlot := m.g.outputs["spec_e"], m.g.outputs["state_out"]
-
+	out := make([]float32, frames*hop)
 	for f := 0; f < frames; f++ {
 		if f%100 == 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 		}
-		for t := 0; t < nFFT; t++ {
-			frame[t] = float64(padded[f*hop+t] * m.window[t])
+		if err := st.Process(pcm[f*hop:(f+1)*hop], out[f*hop:(f+1)*hop]); err != nil {
+			return nil, err
 		}
-		m.rfft(&frame, specIn)
-		feeds := map[string]*tensor{
-			"spec":     {shape: []int{1, 1, nBins, 2}, f: specIn},
-			"state_in": state,
-		}
-		if err := m.g.run(vals, feeds); err != nil {
-			return nil, fmt.Errorf("dpdfnet: frame %d: %w", f, err)
-		}
-		spec := vals[specSlot]
-		if len(spec.f) != nBins*2 {
-			return nil, fmt.Errorf("dpdfnet: spec_e has %d values, want %d", len(spec.f), nBins*2)
-		}
-		state = vals[stateSlot]
-		m.irfft(spec.f, &out)
-		dst := ola[f*hop:]
-		for t := 0; t < nFFT; t++ {
-			dst[t] += out[t] * m.window[t]
-		}
-		// The graph reads specIn during run only, but keep frames independent.
-		specIn = make([]float32, nBins*2)
 	}
-	return ola[:frames*hop], nil
+	return out, nil
+}
+
+// Stream cleans audio one 10 ms hop at a time, so memory does not grow with
+// the recording. It carries the recurrent state between calls and is not
+// safe for concurrent use; start one per recording.
+type Stream struct {
+	m      *Model
+	state  *tensor
+	vals   []*tensor
+	prev   [hop]float32 // the previous input hop: the first half of the frame
+	tail   [hop]float32 // the overlap-add carried into the next output hop
+	frame  [nFFT]float64
+	out    [nFFT]float32
+	frames int
+}
+
+// NewStream starts a recording with the model's initial state.
+func (m *Model) NewStream() *Stream {
+	return &Stream{
+		m:     m,
+		state: &tensor{shape: []int{m.stateSize}, f: append([]float32(nil), m.initState...)},
+		vals:  make([]*tensor, m.g.slots),
+	}
+}
+
+// Process consumes HopSamples input samples and writes HopSamples cleaned
+// samples to dst. Output lags input by one hop: the first call's output is
+// the model's view of the silence before the recording.
+func (s *Stream) Process(in, dst []float32) error {
+	if len(in) != hop || len(dst) != hop {
+		return fmt.Errorf("dpdfnet: Process wants %d samples in and out", hop)
+	}
+	m := s.m
+	for t := 0; t < hop; t++ {
+		s.frame[t] = float64(s.prev[t] * m.window[t])
+		s.frame[hop+t] = float64(in[t] * m.window[hop+t])
+	}
+	copy(s.prev[:], in)
+	specIn := make([]float32, nBins*2)
+	m.rfft(&s.frame, specIn)
+	feeds := map[string]*tensor{
+		"spec":     {shape: []int{1, 1, nBins, 2}, f: specIn},
+		"state_in": s.state,
+	}
+	if err := m.g.run(s.vals, feeds); err != nil {
+		return fmt.Errorf("dpdfnet: frame %d: %w", s.frames, err)
+	}
+	spec := s.vals[m.g.outputs["spec_e"]]
+	if len(spec.f) != nBins*2 {
+		return fmt.Errorf("dpdfnet: spec_e has %d values, want %d", len(spec.f), nBins*2)
+	}
+	s.state = s.vals[m.g.outputs["state_out"]]
+	m.irfft(spec.f, &s.out)
+	for t := 0; t < hop; t++ {
+		dst[t] = s.tail[t] + s.out[t]*m.window[t]
+		s.tail[t] = s.out[hop+t] * m.window[hop+t]
+	}
+	s.frames++
+	return nil
 }
 
 // rfft writes the interleaved (re, im) spectrum of a 320-sample frame. A

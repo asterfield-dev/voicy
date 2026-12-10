@@ -9,10 +9,12 @@
 package media
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -283,71 +285,127 @@ func (e *Extractor) Denoise(ctx context.Context, src string) (string, error) {
 	return dst, nil
 }
 
-// denoiseDPDFNet decodes src to 16 kHz mono PCM with ffmpeg, cleans it with
-// the DPDFNet model and writes a 16-bit WAV to dst.
+// denoiseDPDFNet streams src through ffmpeg into the DPDFNet model 10 ms at
+// a time and writes the cleaned audio as a 16-bit WAV to dst. Nothing holds
+// the whole recording, so memory stays flat however long it is.
 func (e *Extractor) denoiseDPDFNet(ctx context.Context, src, dst string) error {
 	if e.model == nil {
 		return fmt.Errorf("dpdfnet model not loaded")
 	}
-	raw, err := e.output(ctx,
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, e.binary,
+		"-nostdin", "-loglevel", "error",
 		"-i", src,
 		"-vn", "-ac", "1", "-ar", strconv.Itoa(dpdfnet.SampleRate),
 		"-t", strconv.Itoa(MaxDenoiseSeconds),
 		"-f", "s16le", "-c:a", "pcm_s16le", "pipe:1",
 	)
-	if err != nil {
-		return err
-	}
-	pcm := make([]float32, len(raw)/2)
-	for i := range pcm {
-		pcm[i] = float32(int16(binary.LittleEndian.Uint16(raw[2*i:]))) / 32768
-	}
-	if len(pcm) < dpdfnet.SampleRate/10 {
-		return fmt.Errorf("dpdfnet: decoded only %d samples", len(pcm))
-	}
-	clean, err := e.model.Enhance(ctx, pcm)
-	if err != nil {
-		return err
-	}
-	return writeWAV(dst, clean, dpdfnet.SampleRate)
-}
-
-// writeWAV writes mono 16-bit PCM, clipping samples outside [-1, 1].
-func writeWAV(path string, samples []float32, rate int) error {
-	data := make([]byte, 44+2*len(samples))
-	le := binary.LittleEndian
-	copy(data[0:], "RIFF")
-	le.PutUint32(data[4:], uint32(36+2*len(samples)))
-	copy(data[8:], "WAVEfmt ")
-	le.PutUint32(data[16:], 16)
-	le.PutUint16(data[20:], 1) // PCM
-	le.PutUint16(data[22:], 1) // mono
-	le.PutUint32(data[24:], uint32(rate))
-	le.PutUint32(data[28:], uint32(rate*2))
-	le.PutUint16(data[32:], 2)
-	le.PutUint16(data[34:], 16)
-	copy(data[36:], "data")
-	le.PutUint32(data[40:], uint32(2*len(samples)))
-	for i, v := range samples {
-		s := math.Round(float64(v) * 32768)
-		s = max(-32768, min(32767, s))
-		le.PutUint16(data[44+2*i:], uint16(int16(s)))
-	}
-	return os.WriteFile(path, data, 0o600)
-}
-
-// output runs ffmpeg and returns what it wrote to stdout.
-func (e *Extractor) output(ctx context.Context, args ...string) ([]byte, error) {
-	full := append([]string{"-nostdin", "-loglevel", "error"}, args...)
-	cmd := exec.CommandContext(ctx, e.binary, full...)
-	var stdout bytes.Buffer
 	var stderr strings.Builder
-	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, ffmpegError(err, stderr.String())
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
 	}
-	return stdout.Bytes(), nil
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	samples, procErr := e.streamDPDFNet(ctx, bufio.NewReaderSize(pipe, 64<<10), dst)
+	if procErr != nil {
+		cancel()
+	}
+	waitErr := cmd.Wait()
+	if procErr != nil {
+		return procErr
+	}
+	if waitErr != nil {
+		return ffmpegError(waitErr, stderr.String())
+	}
+	if samples < dpdfnet.SampleRate/10 {
+		return fmt.Errorf("dpdfnet: decoded only %d samples", samples)
+	}
+	return nil
+}
+
+// streamDPDFNet reads s16le PCM from r, cleans it hop by hop and writes a
+// WAV to dst, returning how many samples it wrote. A trailing partial hop
+// is dropped, as the reference runner does.
+func (e *Extractor) streamDPDFNet(ctx context.Context, r io.Reader, dst string) (int, error) {
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	w := bufio.NewWriterSize(f, 64<<10)
+	if _, err := w.Write(make([]byte, wavHeaderSize)); err != nil {
+		return 0, err
+	}
+	stream := e.model.NewStream()
+	raw := make([]byte, 2*dpdfnet.HopSamples)
+	in := make([]float32, dpdfnet.HopSamples)
+	out := make([]float32, dpdfnet.HopSamples)
+	enc := make([]byte, 2*dpdfnet.HopSamples)
+	samples := 0
+	for hops := 0; ; hops++ {
+		if hops%100 == 0 {
+			if err := ctx.Err(); err != nil {
+				return samples, err
+			}
+		}
+		if _, err := io.ReadFull(r, raw); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				break
+			}
+			return samples, err
+		}
+		for i := range in {
+			in[i] = float32(int16(binary.LittleEndian.Uint16(raw[2*i:]))) / 32768
+		}
+		if err := stream.Process(in, out); err != nil {
+			return samples, err
+		}
+		for i, v := range out {
+			binary.LittleEndian.PutUint16(enc[2*i:], uint16(pcm16(v)))
+		}
+		if _, err := w.Write(enc); err != nil {
+			return samples, err
+		}
+		samples += len(out)
+	}
+	if err := w.Flush(); err != nil {
+		return samples, err
+	}
+	if _, err := f.WriteAt(wavHeader(samples, dpdfnet.SampleRate), 0); err != nil {
+		return samples, err
+	}
+	return samples, f.Close()
+}
+
+const wavHeaderSize = 44
+
+// wavHeader describes mono 16-bit PCM of the given length.
+func wavHeader(samples, rate int) []byte {
+	h := make([]byte, wavHeaderSize)
+	le := binary.LittleEndian
+	copy(h[0:], "RIFF")
+	le.PutUint32(h[4:], uint32(36+2*samples))
+	copy(h[8:], "WAVEfmt ")
+	le.PutUint32(h[16:], 16)
+	le.PutUint16(h[20:], 1) // PCM
+	le.PutUint16(h[22:], 1) // mono
+	le.PutUint32(h[24:], uint32(rate))
+	le.PutUint32(h[28:], uint32(rate*2))
+	le.PutUint16(h[32:], 2)
+	le.PutUint16(h[34:], 16)
+	copy(h[36:], "data")
+	le.PutUint32(h[40:], uint32(2*samples))
+	return h
+}
+
+// pcm16 converts a sample in [-1, 1] to 16 bits, clipping what lies outside.
+func pcm16(v float32) int16 {
+	s := math.Round(float64(v) * 32768)
+	return int16(max(-32768, min(32767, s)))
 }
 
 // run executes ffmpeg with args, removing dst on failure so a half-written

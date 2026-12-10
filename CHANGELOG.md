@@ -13,6 +13,28 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
 
 Use this section for changes that are merged but not released yet.
 
+## v0.2.1 - 2026-12-10
+
+The denoising retry from v0.2.0 now runs in constant memory, which is what
+makes it safe to turn on in production.
+
+### Fixed
+
+- **DPDFNet cleaning no longer holds the whole recording in memory.** v0.2.0
+  decoded a recording completely, cleaned it and wrote it out, peaking at
+  188 MB on a ten-minute file; the production container is limited to
+  128 MB, so a long distrusted recording would have been killed by the
+  kernel mid-job. The audio now streams from ffmpeg through the model 10 ms
+  at a time into the WAV file, and the whole process peaks at about 57 MB
+  on the same file (52 MB on one minute). Output is the same to the least
+  significant bit.
+
+### Known Limitations
+
+- v0.2.0 was published but never deployed, because of the above. Like it,
+  this version goes to production without a pre-release, at the owner's
+  request.
+
 ## v0.2.0 - 2026-12-10
 
 A voice message Deepgram could not make out through background noise gets a

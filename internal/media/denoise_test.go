@@ -194,6 +194,23 @@ func TestDenoiseWithDPDFNet(t *testing.T) {
 	if n := (len(b) - 44) / 2; n != dpdfnet.SampleRate {
 		t.Fatalf("output has %d samples, want %d", n, dpdfnet.SampleRate)
 	}
+	// Streaming through ffmpeg must give what the model gives on the whole
+	// recording at once: the source is 16 kHz 16-bit already, so ffmpeg
+	// hands over exactly the samples written.
+	quantized := make([]float32, len(tone))
+	for i, v := range tone {
+		quantized[i] = float32(pcm16(v)) / 32768
+	}
+	want, err := model.Enhance(context.Background(), quantized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range want {
+		got := int16(binary.LittleEndian.Uint16(b[44+2*i:]))
+		if d := int(got) - int(pcm16(v)); d < -1 || d > 1 {
+			t.Fatalf("sample %d: streamed %d, whole-recording %d", i, got, pcm16(v))
+		}
+	}
 }
 
 func TestWriteWAVClipsOutOfRangeSamples(t *testing.T) {
@@ -213,4 +230,13 @@ func TestWriteWAVClipsOutOfRangeSamples(t *testing.T) {
 	if got[0] != 32767 || got[1] != -32768 || got[2] != 16384 {
 		t.Fatalf("samples = %v", got)
 	}
+}
+
+// writeWAV writes mono 16-bit PCM in one go, for test inputs.
+func writeWAV(path string, samples []float32, rate int) error {
+	data := wavHeader(len(samples), rate)
+	for _, v := range samples {
+		data = binary.LittleEndian.AppendUint16(data, uint16(pcm16(v)))
+	}
+	return os.WriteFile(path, data, 0o600)
 }

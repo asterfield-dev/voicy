@@ -97,6 +97,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build image
         run: docker build -t voicy:ci .
+      - name: Check the model is readable by the bot's user
+        # Production runs the container as 101:101, not root.
+        run: docker run --rm --user 101:101 --entrypoint test voicy:ci -r /app/models/dpdfnet-baseline.onnx
       - name: Validate Compose
         run: |
           cp .env.example .env

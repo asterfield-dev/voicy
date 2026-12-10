@@ -13,6 +13,23 @@ See [`docs/versioning.md`](docs/versioning.md) for what the numbers mean and
 
 Use this section for changes that are merged but not released yet.
 
+### Added
+
+- **Optional denoising retry (`DENOISE_FILTER=dpdfnet`).** When a
+  transcription comes back empty or below the confidence Voicy already
+  distrusts named-language runs at (0.85), the recording is cleaned and
+  transcribed again, and the better transcript is delivered. `dpdfnet` is
+  Ceva's DPDFNet speech-enhancement network, run by Voicy itself in pure Go
+  (no CGO, no ONNX runtime) from a model the image ships; on noisy samples it
+  recovered 10–11 words where the untouched recording gave 1–4. `afftdn`, an
+  ffmpeg filter, is the cheap alternative for steady hiss. Clean recordings
+  never pay for the retry; it is skipped past ten minutes of audio and when
+  the remaining daily allowance cannot cover a second run. Recovered speech
+  must reach 0.4 confidence and three words, so noise is not delivered as a
+  transcript. Disabled unless `DENOISE_FILTER` is set. Turning it on adds a
+  per-denoiser suffix to every cache variant, so the existing `file_id`
+  cache misses once. See `docs/denoising.md`.
+
 ## v0.1.3 - 2026-11-17
 
 The GitHub organization FreshLabDev is now asterfield-dev, and the bot moves

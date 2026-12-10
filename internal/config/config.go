@@ -13,6 +13,9 @@ import (
 // through TELEGRAM_API_BASE.
 const DefaultTelegramAPIBase = "https://api.telegram.org"
 
+// DefaultDenoiseModel is where the image puts the DPDFNet model.
+const DefaultDenoiseModel = "/app/models/dpdfnet-baseline.onnx"
+
 type Config struct {
 	TelegramBotToken    string
 	TelegramAPIBase     string
@@ -33,8 +36,15 @@ type Config struct {
 	StatsTimezone       string
 	StatsCacheTTL       time.Duration
 	FFmpegPath          string
-	MediaTmpDir         string
-	ExtractAboveBytes   int64
+	// DenoiseFilter picks the denoiser for the retry (see docs/denoising.md):
+	// "dpdfnet" (the DPDFNet network, run in Go), "afftdn" (an ffmpeg
+	// filter), or "" (off, the default).
+	DenoiseFilter string
+	// DenoiseModel is the DPDFNet ONNX file dpdfnet loads. The image ships
+	// it at the default path.
+	DenoiseModel      string
+	MediaTmpDir       string
+	ExtractAboveBytes int64
 	// BotAPIFilesDir is the working directory of a self-hosted Bot API server
 	// as this process sees it. Such a server runs with --local, which means it
 	// answers getFile with an absolute path and serves nothing over HTTP, so
@@ -94,6 +104,15 @@ func Load() (Config, error) {
 	if _, set := os.LookupEnv("FFMPEG_PATH"); !set {
 		cfg.FFmpegPath = "ffmpeg"
 	}
+	switch v := strings.ToLower(strings.TrimSpace(os.Getenv("DENOISE_FILTER"))); v {
+	case "", "off":
+		cfg.DenoiseFilter = ""
+	case "afftdn", "dpdfnet":
+		cfg.DenoiseFilter = v
+	default:
+		return Config{}, fmt.Errorf("DENOISE_FILTER must be dpdfnet, afftdn or off (got %q)", v)
+	}
+	cfg.DenoiseModel = valueOrDefault("DENOISE_MODEL", DefaultDenoiseModel)
 	cfg.BotAPIFilesDir = strings.TrimRight(strings.TrimSpace(os.Getenv("BOT_API_FILES_DIR")), "/")
 	cfg.MediaTmpDir = strings.TrimSpace(os.Getenv("MEDIA_TMP_DIR"))
 	cfg.StatsTimezone = valueOrDefault("STATS_TIMEZONE", "Europe/Kyiv")

@@ -19,13 +19,13 @@ RUN CGO_ENABLED=0 go build -trimpath \
 # DPDFNet (Ceva, Apache-2.0) for DENOISE_FILTER=dpdfnet, pinned to one
 # Hugging Face revision and checked by digest, so a rebuild cannot pick up
 # different weights. The Go service runs it itself; this is only data.
-FROM alpine:3.24 AS model
+FROM alpine:3.25 AS model
 ADD --checksum=sha256:371d26182aff0e1e0d31354e24c81f79cd57458f5a7dd003fc10a7ebf64255e0 \
     https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/baseline.onnx \
     /model/dpdfnet-baseline.onnx
 RUN chmod 0755 /model && chmod 0644 /model/dpdfnet-baseline.onnx
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 # ffmpeg extracts the audio track from video and from oversized recordings
 # before they reach Deepgram, which is what Deepgram recommends for large video
